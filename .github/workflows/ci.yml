@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build:
+    name: Build and test with llvm-mingw 20261117
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get llvm-mingw 20261117 (SHA-256 pinned)
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'llvm-mingw-20261117-ucrt-x86_64.zip'
+          Invoke-WebRequest 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-x86_64.zip' -OutFile $zip
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne '4d002e330a0f703625aa5ccbc37e96f8f824413e163bfc7336774aabd2c3a412') { throw "toolchain zip SHA-256 is $got" }
+          tar -xf $zip -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw "unpacking the toolchain failed" }
+      - name: Build the plugin and run the four offline test suites
+        shell: pwsh
+        run: ./src/build.ps1 -Toolchain (Join-Path $env:RUNNER_TEMP 'llvm-mingw-20261117-ucrt-x86_64')
+      - name: Mutation check (21 deliberately broken builds must all be caught)
+        shell: pwsh
+        run: |
+          python -I tests/mutants.py (Join-Path $env:RUNNER_TEMP 'llvm-mingw-20261117-ucrt-x86_64')
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: SHA-256 of the built plugin (the release's HelmetKey.asi is c4f30dec3acd066c76497eb9db54e8a69d295de342cefe0554908a655c0bb7b6)
+        shell: pwsh
+        run: Get-FileHash build/HelmetKey.asi -Algorithm SHA256 | Format-List
+      - name: Keep the built plugin and its settings file
+        uses: actions/upload-artifact@v4
+        with:
+          name: HelmetKey
+          path: |
+            build/HelmetKey.asi
+            HelmetKey.ini
